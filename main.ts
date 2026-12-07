@@ -311,6 +311,42 @@ function parseFacelets(str) {
   return { cp, co, ep, eo };
 }
 
+// Whole-cube rotations on 54-char URFDLB facelets
+// Rotations: 0=CW, 1=180, 2=CCW
+const ROT_IDX = [
+  [6, 3, 0, 7, 4, 1, 8, 5, 2], // CW
+  [8, 7, 6, 5, 4, 3, 2, 1, 0], // 180
+  [2, 5, 8, 1, 4, 7, 0, 3, 6], // CCW
+];
+function copyFace(dst, dOff, src, sOff, rot, rMap) {
+  const idx = rot === -1 ? [0,1,2,3,4,5,6,7,8] : ROT_IDX[rot];
+  for (let i = 0; i < 9; i++) dst[dOff + i] = rMap[src[sOff + idx[i]]];
+}
+// z': R->U, U->L, L->D, D->R, F->F(CCW), B->B(CW)
+function rotZprime(s) {
+  const out = new Array(54);
+  const mp = { R: "U", U: "L", L: "D", D: "R", F: "F", B: "B" };
+  copyFace(out, 0, s, 9, 2, mp);   // R -> U (CCW)
+  copyFace(out, 36, s, 0, 2, mp);  // U -> L (CCW)
+  copyFace(out, 27, s, 36, 2, mp); // L -> D (CCW)
+  copyFace(out, 9, s, 27, 2, mp);  // D -> R (CCW)
+  copyFace(out, 18, s, 18, 2, mp); // F -> F (CCW)
+  copyFace(out, 45, s, 45, 0, mp); // B -> B (CW)
+  return out.join("");
+}
+// x: F->U, D->F, B->D(180), U->B(180), R->R(CW), L->L(CCW)
+function rotX(s) {
+  const out = new Array(54);
+  const mp = { F: "U", D: "F", B: "D", U: "B", R: "R", L: "L" };
+  copyFace(out, 0, s, 18, -1, mp);  // F -> U
+  copyFace(out, 18, s, 27, -1, mp); // D -> F
+  copyFace(out, 27, s, 45, 1, mp);  // B -> D (180)
+  copyFace(out, 45, s, 0, 1, mp);   // U -> B (180)
+  copyFace(out, 9, s, 9, 0, mp);    // R -> R (CW)
+  copyFace(out, 36, s, 36, 2, mp);  // L -> L (CCW)
+  return out.join("");
+}
+
 function searchCubie(st, budget, initBestLen) {
   const tw0 = getTwist(st.co);
   const fl0 = getFlip(st.eo);
@@ -395,29 +431,60 @@ function searchCubie(st, budget, initBestLen) {
   }
 
   const h0 = Math.max(PRUN_TS[tw0 * 495 + sl0], PRUN_FS[fl0 * 495 + sl0]);
-  for (let d1 = h0; d1 < bestLen && d1 <= 12; d1++) {
+  for (let d1 = h0; d1 < bestLen && d1 <= 11; d1++) {
     searchP1(tw0, fl0, sl0, 0, d1, -1);
     if (nodes > budget) break;
   }
   return bestMoves;
 }
 
-function solveCube(facelets) {
-  const st = parseFacelets(facelets);
-  const fwd = searchCubie(st, 8000000, 30);
-  let best = fwd ? fwd.map((m) => MV_NAMES[m]) : null;
-  const bestLen = best ? best.length : 30;
-  const invSt = invertCubie(st);
-  const inv = searchCubie(invSt, 8000000, bestLen);
-  if (inv && inv.length < bestLen) {
-    // Invert move sequence: reverse and flip power (0<->2, 1<->1)
-    best = [];
-    for (let i = inv.length - 1; i >= 0; i--) {
-      const m = inv[i];
-      const f = (m / 3) | 0;
+function mapMoves(mvs, faceMap, inv) {
+  const out = [];
+  if (inv) {
+    for (let i = mvs.length - 1; i >= 0; i--) {
+      const m = mvs[i];
+      const f = faceMap[(m / 3) | 0];
       const p = m % 3;
       const ip = p === 0 ? 2 : p === 2 ? 0 : 1;
-      best.push(MV_NAMES[f * 3 + ip]);
+      out.push(MV_NAMES[f * 3 + ip]);
+    }
+  } else {
+    for (let i = 0; i < mvs.length; i++) {
+      const m = mvs[i];
+      const f = faceMap[(m / 3) | 0];
+      out.push(MV_NAMES[f * 3 + (m % 3)]);
+    }
+  }
+  return out;
+}
+
+function solveCube(facelets) {
+  const s0 = facelets.trim();
+  const sZ = rotZprime(s0);
+  const sX = rotX(s0);
+
+  // Axis maps back to original cube faces:
+  // Identity: U->U(0), R->R(1), F->F(2), D->D(3), L->L(4), B->B(5)
+  // z': in rotated frame U=orig R(1), R=orig D(3), F=orig F(2), D=orig L(4), L=orig U(0), B=orig B(5)
+  // x:  in rotated frame U=orig F(2), R=orig R(1), F=orig D(3), D=orig B(5), L=orig L(4), B=orig U(0)
+  const dirs = [
+    { st: parseFacelets(s0), mp: [0, 1, 2, 3, 4, 5], inv: false },
+    { st: invertCubie(parseFacelets(s0)), mp: [0, 1, 2, 3, 4, 5], inv: true },
+    { st: parseFacelets(sZ), mp: [1, 3, 2, 4, 0, 5], inv: false },
+    { st: invertCubie(parseFacelets(sZ)), mp: [1, 3, 2, 4, 0, 5], inv: true },
+    { st: parseFacelets(sX), mp: [2, 1, 3, 5, 4, 0], inv: false },
+    { st: invertCubie(parseFacelets(sX)), mp: [2, 1, 3, 5, 4, 0], inv: true },
+  ];
+
+  let best = null;
+  let bestLen = 30;
+  for (const bgt of [600000, 8000000]) {
+    for (const d of dirs) {
+      const res = searchCubie(d.st, bgt, bestLen);
+      if (res && res.length < bestLen) {
+        bestLen = res.length;
+        best = mapMoves(res, d.mp, d.inv);
+      }
     }
   }
   return best ? best.join(" ") : "";
